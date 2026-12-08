@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Autômato Celular — Game of Life</title>
+<style>
+:root{--bg:#eef2f6;--fg:#161b2b;--muted:#566077;--panel:#ffffff;--line:#cfd7e4;--dead:#fbfcfe;--grid:#e3e9f2;--live:#2b3fd6;--btn:#161b2b;--btnfg:#eef2f6;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#10131c;--fg:#e8ecf6;--muted:#9aa5bd;--panel:#171c29;--line:#2b3347;--dead:#0a0d14;--grid:#151a27;--live:#ffb547;--btn:#e8ecf6;--btnfg:#10131c}}
+:root[data-theme="dark"]{--bg:#10131c;--fg:#e8ecf6;--muted:#9aa5bd;--panel:#171c29;--line:#2b3347;--dead:#0a0d14;--grid:#151a27;--live:#ffb547;--btn:#e8ecf6;--btnfg:#10131c}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*,*::before,*::after{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1000px;margin:0 auto;padding:24px 16px 40px}
+h1{margin:0 0 4px;font-size:1.6rem;letter-spacing:-.01em}
+.sub{margin:0 0 18px;color:var(--muted);max-width:68ch}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
+canvas{display:block;width:100%;height:auto;border-radius:6px;touch-action:none;cursor:crosshair}
+.bar{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin-top:12px}
+button,select{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 12px;cursor:pointer}
+button.main{background:var(--btn);color:var(--btnfg);border-color:var(--btn);min-width:92px}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+label{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:.92rem}
+.stats{margin-left:auto;display:flex;gap:18px;font-variant-numeric:tabular-nums}
+.stats b{font-size:1.15rem}
+.rules{margin-top:16px;color:var(--muted);font-size:.95rem}
+.rules code{color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:1px 6px}
+</style>
+</head>
+<body>
+<main>
+<h1>Autômato celular: Game of Life</h1>
+<p class="sub">Mecanismo genérico de autômatos celulares em JavaScript, configurado com as regras do Game of Life de Conway (B3/S23). Clique ou arraste no grid para desenhar.</p>
+
+<div class="card">
+  <canvas id="grid" aria-label="Grade do autômato celular"></canvas>
+  <div class="bar">
+    <button class="main" id="play">Iniciar</button>
+    <button id="step">Passo</button>
+    <button id="random">Aleatório</button>
+    <button id="clear">Limpar</button>
+    <select id="pattern" aria-label="Padrão">
+      <option value="">Padrão…</option>
+      <option value="glider">Glider (nave)</option>
+      <option value="blinker">Blinker (oscilador)</option>
+      <option value="block">Bloco (vida estável)</option>
+      <option value="rpent">R-pentomino (caótico)</option>
+      <option value="gun">Canhão de Gosper</option>
+    </select>
+    <label>Velocidade <input type="range" id="speed" min="1" max="60" value="12"></label>
+    <label><input type="checkbox" id="wrap" checked> Borda toroidal</label>
+    <div class="stats"><span>Geração <b id="gen">0</b></span><span>População <b id="pop">0</b></span></div>
+  </div>
+</div>
+
+<p class="rules">Regras (vizinhança de Moore, 8 vizinhos, atualização síncrona): célula viva com <code>2</code> ou <code>3</code> vizinhas vivas sobrevive; célula morta com exatamente <code>3</code> vizinhas vivas nasce; nos demais casos a célula morre ou continua morta.</p>
+</main>
+
+<script>
+/* ============ MECANISMO: autômato celular 2D genérico ============ */
+class CellularAutomaton {
+  // birth / survival: listas com o número de vizinhos vivos que fazem nascer / sobreviver
+  constructor(rows, cols, { birth = [3], survival = [2, 3], wrap = true } = {}) {
+    this.rows = rows;
+    this.cols = cols;
+    this.wrap = wrap;
+    this.birth = new Set(birth);
+    this.survival = new Set(survival);
+    this.cells = new Uint8Array(rows * cols);   // geração atual
+    this.next = new Uint8Array(rows * cols);    // buffer da próxima geração
+    this.generation = 0;
+  }
+
+  inside(r, c) { return r >= 0 && r < this.rows && c >= 0 && c < this.cols; }
+
+  get(r, c) { return this.inside(r, c) ? this.cells[r * this.cols + c] : 0; }
+
+  set(r, c, v) { if (this.inside(r, c)) this.cells[r * this.cols + c] = v; }
+
+  // vizinhança de Moore: os 8 vizinhos ao redor da célula
+  countNeighbors(r, c) {
+    let n = 0;
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (dr === 0 && dc === 0) continue;
+        let rr = r + dr, cc = c + dc;
+        if (this.wrap) {                         // borda toroidal
+          rr = (rr + this.rows) % this.rows;
+          cc = (cc + this.cols) % this.cols;
+        } else if (!this.inside(rr, cc)) {       // borda fixa: fora da grade = morta
+          continue;
+        }
+        n += this.cells[rr * this.cols + cc];
+      }
+    }
+    return n;
+  }
+
+  // função de transição aplicada a TODAS as células ao mesmo tempo
+  step() {
+    for (let r = 0; r < this.rows; r++) {
+      for (let c = 0; c < this.cols; c++) {
+        const i = r * this.cols + c;
+        const n = this.countNeighbors(r, c);
+        this.next[i] = this.cells[i]
+          ? +this.survival.has(n)
+          : +this.birth.has(n);
+      }
+    }
+    [this.cells, this.next] = [this.next, this.cells];  // troca de buffers
+    this.generation++;
+  }
+
+  population() { return this.cells.reduce((a, b) => a + b, 0); }
+
+  clear() { this.cells.fill(0); this.generation = 0; }
+
+  randomize(p = 0.25) {
+    for (let i = 0; i < this.cells.length; i++) this.cells[i] = Math.random() < p ? 1 : 0;
+    this.generation = 0;
+  }
+
+  // carrega um padrão (array de strings, "O" = viva) a partir da posição (r0, c0)
+  load(pattern, r0, c0) {
+    pattern.forEach((line, r) =>
+      [...line].forEach((ch, c) => this.set(r0 + r, c0 + c, ch === "O" ? 1 : 0)));
+    this.generation = 0;
+  }
+}
+
+/* ============ Game of Life = mecanismo + regra B3/S23 ============ */
+const LIFE = { birth: [3], survival: [2, 3] };
+
+const PATTERNS = {
+  glider:  [".O.", "..O", "OOO"],
+  blinker: ["OOO"],
+  block:   ["OO", "OO"],
+  rpent:   [".OO", "OO.", ".O."],
+  gun: [
+    "........................O...........",
+    "......................O.O...........",
+    "............OO......OO............OO",
+    "...........O...O....OO............OO",
+    "OO........O.....O...OO..............",
+    "OO........O...O.OO....O.O...........",
+    "..........O.....O.......O...........",
+    "...........O...O....................",
+    "............OO......................"
+  ]
+};
+
+/* ============ Interface ============ */
+const ROWS = 50, COLS = 80, SIZE = 12;
+const ca = new CellularAutomaton(ROWS, COLS, LIFE);
+const canvas = document.getElementById("grid");
+canvas.width = COLS * SIZE;
+canvas.height = ROWS * SIZE;
+const ctx = canvas.getContext("2d");
+const $ = (id) => document.getElementById(id);
+let running = false, last = 0, acc = 0, painting = null;
+
+function draw() {
+  const css = getComputedStyle(document.documentElement);
+  ctx.fillStyle = css.getPropertyValue("--dead");
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = css.getPropertyValue("--grid");
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let c = 0; c <= COLS; c++) { ctx.moveTo(c * SIZE + .5, 0); ctx.lineTo(c * SIZE + .5, canvas.height); }
+  for (let r = 0; r <= ROWS; r++) { ctx.moveTo(0, r * SIZE + .5); ctx.lineTo(canvas.width, r * SIZE + .5); }
+  ctx.stroke();
+  ctx.fillStyle = css.getPropertyValue("--live");
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++)
+      if (ca.cells[r * COLS + c]) ctx.fillRect(c * SIZE + 1, r * SIZE + 1, SIZE - 1, SIZE - 1);
+  $("gen").textContent = ca.generation;
+  $("pop").textContent = ca.population();
+}
+
+function frame(t) {
+  if (running) {
+    acc = Math.min(acc + (t - last), 500);
+    const dt = 1000 / Number($("speed").value);
+    while (acc >= dt) { ca.step(); acc -= dt; }
+    draw();
+  }
+  last = t;
+  requestAnimationFrame(frame);
+}
+
+function setRunning(v) {
+  running = v;
+  acc = 0;
+  $("play").textContent = v ? "Pausar" : "Iniciar";
+}
+
+function cellAt(e) {
+  const b = canvas.getBoundingClientRect();
+  return [Math.floor((e.clientY - b.top) / b.height * ROWS), Math.floor((e.clientX - b.left) / b.width * COLS)];
+}
+
+canvas.addEventListener("pointerdown", (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  const [r, c] = cellAt(e);
+  painting = ca.get(r, c) ? 0 : 1;
+  ca.set(r, c, painting);
+  draw();
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (painting === null) return;
+  const [r, c] = cellAt(e);
+  ca.set(r, c, painting);
+  draw();
+});
+["pointerup", "pointercancel"].forEach((ev) => canvas.addEventListener(ev, () => (painting = null)));
+
+$("play").onclick = () => setRunning(!running);
+$("step").onclick = () => { setRunning(false); ca.step(); draw(); };
+$("random").onclick = () => { ca.randomize(); draw(); };
+$("clear").onclick = () => { setRunning(false); ca.clear(); draw(); };
+$("wrap").onchange = (e) => { ca.wrap = e.target.checked; };
+$("pattern").onchange = (e) => {
+  const p = PATTERNS[e.target.value];
+  if (!p) return;
+  ca.clear();
+  ca.load(p, Math.floor((ROWS - p.length) / 2), Math.floor((COLS - p[0].length) / 2));
+  e.target.value = "";
+  draw();
+};
+
+ca.load(PATTERNS.gun, 4, 4);
+draw();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
